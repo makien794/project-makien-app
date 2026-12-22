@@ -871,6 +871,67 @@ const I18N = {
   }
 };
 
+const DEFAULT_API_URL = "";
+let API_BASE = "";
+try {
+  const qsApi = new URLSearchParams(window.location.search).get("api");
+  if (qsApi && qsApi.startsWith("https://")) {
+    API_BASE = qsApi.replace(/\/+$/, "");
+    localStorage.setItem("makien_api_url", API_BASE);
+  } else {
+    API_BASE = (localStorage.getItem("makien_api_url") || DEFAULT_API_URL).replace(/\/+$/, "");
+  }
+} catch (e) { API_BASE = DEFAULT_API_URL; }
+
+const INIT_DATA = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) ? window.Telegram.WebApp.initData : "";
+
+async function apiPost(endpoint, payload) {
+  if (!API_BASE || !INIT_DATA) {
+    throw new Error("NOT_CONNECTED");
+  }
+  const resp = await fetch(API_BASE + endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.assign({ initData: INIT_DATA }, payload || {}))
+  });
+  return await resp.json();
+}
+
+async function apiGet(endpoint) {
+  if (!API_BASE) throw new Error("NOT_CONNECTED");
+  const resp = await fetch(API_BASE + endpoint);
+  return await resp.json();
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || "");
+      const idx = res.indexOf(",");
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function loadRealAccount() {
+  if (!API_BASE || !INIT_DATA) return;
+  try {
+    const d = await apiPost("/api/me", {});
+    if (d && d.ok) {
+      state.userId = d.user_id;
+      state.credits = d.credits;
+      state.jobs = d.total_jobs;
+      if (d.lang && I18N[d.lang]) state.lang = d.lang;
+      applyTranslations();
+      setElText("accStatusVal", d.status || t("accStatusTrial"));
+      setElText("workStatusText", (d.is_open ? t("workOpen") : t("workClosed")));
+    }
+  } catch (e) {}
+}
+
 const BRANDS = Object.keys(ECU_TREE);
 const state = {
   lang: "ar",
@@ -1201,131 +1262,118 @@ function handleSelectedFile(file) {
   updateTuneSummary();
 }
 
-function startTuneJob() {
-  if (state.tuneTimer) clearInterval(state.tuneTimer);
+async function startTuneJob() {
   const wrap = document.getElementById("tuneProgressWrap");
   const outReady = document.getElementById("tuneOutputReady");
+  const btn = document.getElementById("startTuneBtn");
   wrap.classList.remove("hidden");
   outReady.classList.add("hidden");
 
-  const origName = state.file ? state.file.name : "firmware.bin";
-  const dotIdx = origName.lastIndexOf(".");
-  const stem = (dotIdx >= 0 ? origName.slice(0, dotIdx) : origName).replace(/[^A-Za-z0-9_-]+/g, "_");
-  const ext = dotIdx >= 0 ? origName.slice(dotIdx) : ".bin";
-  const opSlug = (state.op || "MOD").toUpperCase().replace(/[^A-Z0-9]+/g, "_");
-  const outName = `PROJECT_MAKIEN_${stem}_${state.dtcCodes.length ? state.dtcCodes.join("_") : opSlug}${ext}`;
+  if (!API_BASE || !INIT_DATA) {
+    wrap.classList.add("hidden");
+    showToast(state.lang === "ar"
+      ? "⚠️ السيرفر غير متصل بعد — شغّل Cloudflare Tunnel على التابلت واضبط رابط الـ API."
+      : "⚠️ Server not connected yet — start Cloudflare Tunnel on tablet and set the API URL.");
+    return;
+  }
 
-  const canSendData = Boolean(tg && tg.sendData && tg.initData === "");
-  // Telegram only delivers tg.sendData() when the Mini App is launched from a Reply Keyboard button.
-  if (tg && tg.sendData && state.userId) {
-    const payload = JSON.stringify({
-      action: "tune",
+  btn.disabled = true;
+  setElText("tuneProgressLabel", state.lang === "ar" ? "جاري رفع الملف للسيرفر..." : "Uploading file to server...");
+  setElText("tuneProgressPct", "25%");
+  document.getElementById("tuneProgressBar").style.width = "25%";
+
+  try {
+    const fb64 = await fileToBase64(state.file);
+    const res = await apiPost("/api/tune/start", {
+      file_name: state.file.name,
+      file_b64: fb64,
       brand: state.brand,
       family: state.family,
       op: state.op,
-      dtc_codes: state.dtcCodes,
-      file_name: origName,
-      lang: state.lang
+      dtc_codes: state.dtcCodes
     });
-    if (canSendData) {
-      try {
-        tg.sendData(payload);
-        return;
-      } catch (e) {}
-    } else {
-      // Opened from Menu/Inline button where Telegram blocks sendData(): never freeze at 0%!
-      const cmdSummary = `${state.brand}${state.family ? " -> " + state.family : ""} -> ${state.op}` + (state.dtcCodes.length ? ` [${state.dtcCodes.join(", ")}]` : "");
+    if (!res || !res.ok) {
       wrap.classList.add("hidden");
-      showToast(state.lang === "ar"
-        ? "افتح التطبيق من زر الكيبورد السفلي في البوت لإرسال الطلب تلقائياً، أو تم نسخ المسار لك!"
-        : "Open from the bot keyboard button to submit automatically — path copied!");
-      try { navigator.clipboard.writeText(cmdSummary); } catch (e) {}
-      addRecent("ECU Tune", cmdSummary, "READY");
+      showToast("⚠️ " + (res && res.error ? res.error : "Error"));
+      btn.disabled = false;
       return;
     }
+    setElText("tuneProgressLabel", state.lang === "ar" ? `تم وضع الطلب في الطابور (#${res.queue_pos}) — سيصلك الملف في شات البوت!` : `Queued (#${res.queue_pos}) — result will arrive in bot chat!`);
+    setElText("tuneProgressPct", "100%");
+    document.getElementById("tuneProgressBar").style.width = "100%";
+    outReady.classList.remove("hidden");
+    outReady.textContent = state.lang === "ar" ? "✅ وصل الملف للسيرفر بنجاح ويُعالج الآن — راجع شات البوت." : "✅ File received on server and processing — check bot chat.";
+    addRecent("ECU Tune", state.file.name, "#" + res.queue_pos);
+    showToast("✅ #" + res.queue_pos);
+  } catch (e) {
+    wrap.classList.add("hidden");
+    showToast(state.lang === "ar" ? "⚠️ تعذّر الاتصال بالتابلت، تأكد أن البوت والنفق يعملان." : "⚠️ Could not reach tablet server.");
+  } finally {
+    btn.disabled = false;
   }
-
-  let pct = 8;
-  const update = (p) => {
-    setElText("tuneProgressLabel", t("processing"));
-    setElText("tuneProgressPct", p + "%");
-    document.getElementById("tuneProgressBar").style.width = p + "%";
-    setElText("homeTaskTitle", t("processing"));
-    setElText("homeTaskSub", state.brand + " • " + (state.op || ""));
-    setElText("homeTaskPct", p + "%");
-    document.getElementById("homeTaskBar").style.width = p + "%";
-  };
-  update(pct);
-  state.tuneTimer = setInterval(() => {
-    pct = Math.min(100, pct + Math.floor(Math.random() * 19 + 11));
-    update(pct);
-    if (pct >= 100) {
-      clearInterval(state.tuneTimer);
-      state.tuneTimer = null;
-      outReady.classList.remove("hidden");
-      outReady.textContent = t("fileReady") + outName;
-      addRecent("ECU Tune", outName, "100%");
-      showToast("✅ 100% — " + outName);
-    }
-  }, 420);
 }
 
-function startStockSearch() {
+async function startStockSearch() {
   const query = (document.getElementById("stockQueryInput").value || "").trim();
   const norm = query.replace(/[^A-Za-z0-9]/g, "");
   if (norm.length < 4) {
     showToast(t("stockInvalid"));
     return;
   }
-  if (state.stockTimer) clearInterval(state.stockTimer);
   const wrap = document.getElementById("stockProgressWrap");
   const resBox = document.getElementById("stockResultBox");
-  wrap.classList.remove("hidden");
   resBox.classList.add("hidden");
 
-  if (tg && tg.sendData && state.userId) {
-    if (tg.initData === "") {
-      try {
-        tg.sendData(JSON.stringify({ action: "stock", query: query, lang: state.lang }));
-        return;
-      } catch (e) {}
-    } else {
+  if (!API_BASE || !INIT_DATA) {
+    wrap.classList.add("hidden");
+    showToast(state.lang === "ar"
+      ? "⚠️ السيرفر غير متصل بعد — شغّل Cloudflare Tunnel على التابلت واضبط رابط الـ API."
+      : "⚠️ Server not connected yet — start Cloudflare Tunnel on tablet and set the API URL.");
+    return;
+  }
+
+  if (state.stockTimer) clearInterval(state.stockTimer);
+  wrap.classList.remove("hidden");
+  setElText("stockProgressText", t("stockSearching"));
+  setElText("stockProgressPct", "1%");
+  document.getElementById("stockProgressBar").style.width = "1%";
+  setElText("stockFoldersText", t("stockFolders", { n: 0 }));
+
+  try {
+    const startRes = await apiPost("/api/stock/start", { query: query });
+    if (!startRes || !startRes.ok) {
       wrap.classList.add("hidden");
-      showToast(state.lang === "ar"
-        ? "لإرسال البحث تلقائياً افتح التطبيق من زر الكيبورد السفلي في البوت (أو أرسل الرقم مباشرة في الشات)."
-        : "Open from the bot keyboard button for auto-search, or send the ID directly in chat.");
-      try { navigator.clipboard.writeText("/stock"); } catch (e) {}
+      showToast("⚠️ " + (startRes && startRes.error ? startRes.error : "Error"));
       return;
     }
+    const jid = startRes.job_id;
+    state.stockTimer = setInterval(async () => {
+      try {
+        const st = await apiGet("/api/job/status?id=" + encodeURIComponent(jid));
+        if (!st || !st.ok || !st.job) return;
+        const job = st.job;
+        const pct = Math.max(1, Math.min(100, job.pct || 1));
+        setElText("stockProgressPct", pct + "%");
+        document.getElementById("stockProgressBar").style.width = pct + "%";
+        setElText("stockFoldersText", t("stockFolders", { n: job.dirs || 0 }));
+        setElText("homeTaskTitle", t("stockSearching"));
+        setElText("homeTaskSub", query);
+        setElText("homeTaskPct", pct + "%");
+        document.getElementById("homeTaskBar").style.width = pct + "%";
+        if (job.state === "done" || job.state === "not_found" || job.state === "error") {
+          clearInterval(state.stockTimer);
+          state.stockTimer = null;
+          resBox.classList.remove("hidden");
+          resBox.textContent = job.message || "";
+          if (job.state === "done") addRecent("Stock Search", query, "100%");
+          loadRealAccount();
+        }
+      } catch (e) {}
+    }, 1500);
+  } catch (e) {
+    wrap.classList.add("hidden");
+    showToast(state.lang === "ar" ? "⚠️ تعذّر الاتصال بالتابلت، تأكد أن البوت والنفق يعملان." : "⚠️ Could not reach tablet server.");
   }
-  let pct = 1;
-  let folders = 0;
-  const setProg = (p, f) => {
-    setElText("stockProgressText", t("stockSearching"));
-    setElText("stockProgressPct", p + "%");
-    document.getElementById("stockProgressBar").style.width = p + "%";
-    setElText("stockFoldersText", t("stockFolders", { n: f }));
-    setElText("homeTaskTitle", t("stockSearching"));
-    setElText("homeTaskSub", query);
-    setElText("homeTaskPct", p + "%");
-    document.getElementById("homeTaskBar").style.width = p + "%";
-  };
-  setProg(pct, folders);
-
-  state.stockTimer = setInterval(() => {
-    folders += Math.floor(Math.random() * 18 + 9);
-    pct = Math.min(100, pct + Math.floor(Math.random() * 18 + 10));
-    setProg(pct, folders);
-    if (pct >= 100) {
-      clearInterval(state.stockTimer);
-      state.stockTimer = null;
-      const cleanId = query.replace(/[^A-Za-z0-9_-]+/g, "_");
-      const outName = `PROJECT_MAKIEN_${cleanId}_STOCK.bin`;
-      resBox.classList.remove("hidden");
-      resBox.innerHTML = `<div class="text-cyan-200 font-bold">${escapeHtml(t("stockDemoDone"))}<span class="ltr-iso text-emerald-300 font-extrabold">${escapeHtml(outName)}</span></div>`;
-      addRecent("Stock Search", query, "100%");
-    }
-  }, 360);
 }
 
 // Bind events
@@ -1403,26 +1451,25 @@ document.getElementById("submitKeyBtn").addEventListener("click", () => {
   }
   closeModal();
   document.getElementById("keyInput").value = "";
-  if (tg && tg.sendData && state.userId) {
-    if (tg.initData === "") {
-      try {
-        tg.sendData(JSON.stringify({ action: "activate_key", key: code, lang: state.lang }));
-        return;
-      } catch (e) {}
-    } else {
-      showToast(state.lang === "ar"
-        ? "أرسل الكود مباشرة في شات البوت أو افتح التطبيق من زر الكيبورد السفلي."
-        : "Send the key directly in bot chat, or open from the bot keyboard button.");
-      try { navigator.clipboard.writeText(code); } catch (e) {}
-      return;
-    }
+  if (!API_BASE || !INIT_DATA) {
+    showToast(state.lang === "ar" ? "⚠️ السيرفر غير متصل — أرسل الكود مباشرة في شات البوت." : "⚠️ Server not connected — send the key in bot chat.");
+    return;
   }
-  addRecent("Activation Key", code, "OK");
-  showToast(t("keySent"));
+  apiPost("/api/activate", { key: code }).then(res => {
+    if (res && typeof res.credits === "number") {
+      state.credits = res.credits;
+      applyTranslations();
+    }
+    showToast((res && res.message) ? res.message : t("keySent"));
+    if (res && res.ok) addRecent("Activation Key", code, "OK");
+  }).catch(() => {
+    showToast(state.lang === "ar" ? "⚠️ تعذّر الاتصال بالتابلت." : "⚠️ Could not reach server.");
+  });
 });
 
 renderBrands("");
 applyTranslations();
+loadRealAccount();
 </script>
 </body>
 </html>
