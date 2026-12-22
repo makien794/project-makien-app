@@ -872,27 +872,31 @@ const I18N = {
 };
 
 const DEFAULT_API_URL = "https://craps-junction-abraham-rich.trycloudflare.com";
-let API_BASE = "";
+let API_BASE = DEFAULT_API_URL;
 try {
   const qsApi = new URLSearchParams(window.location.search).get("api");
   if (qsApi && qsApi.startsWith("https://")) {
     API_BASE = qsApi.replace(/\/+$/, "");
     localStorage.setItem("makien_api_url", API_BASE);
   } else {
-    API_BASE = (localStorage.getItem("makien_api_url") || DEFAULT_API_URL).replace(/\/+$/, "");
+    API_BASE = DEFAULT_API_URL;
+    localStorage.setItem("makien_api_url", DEFAULT_API_URL);
   }
 } catch (e) { API_BASE = DEFAULT_API_URL; }
 
-const INIT_DATA = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) ? window.Telegram.WebApp.initData : "";
+function getInitData() {
+  return (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) ? window.Telegram.WebApp.initData : "";
+}
 
 async function apiPost(endpoint, payload) {
-  if (!API_BASE || !INIT_DATA) {
-    throw new Error("NOT_CONNECTED");
+  const initData = getInitData();
+  if (!API_BASE || !initData) {
+    throw new Error(!API_BASE ? "API_EMPTY" : "INIT_DATA_EMPTY");
   }
   const resp = await fetch(API_BASE + endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(Object.assign({ initData: INIT_DATA }, payload || {}))
+    body: JSON.stringify(Object.assign({ initData: initData }, payload || {}))
   });
   return await resp.json();
 }
@@ -917,7 +921,11 @@ function fileToBase64(file) {
 }
 
 async function loadRealAccount() {
-  if (!API_BASE || !INIT_DATA) return;
+  const initData = getInitData();
+  if (!API_BASE || !initData) {
+    setElText("accStatusVal", !initData ? "⚠️ بدون initData" : "⚠️ بدون رابط API");
+    return;
+  }
   try {
     const d = await apiPost("/api/me", {});
     if (d && d.ok) {
@@ -928,8 +936,12 @@ async function loadRealAccount() {
       applyTranslations();
       setElText("accStatusVal", d.status || t("accStatusTrial"));
       setElText("workStatusText", (d.is_open ? t("workOpen") : t("workClosed")));
+    } else {
+      setElText("accStatusVal", "⚠️ " + ((d && d.error) || "خطأ رد"));
     }
-  } catch (e) {}
+  } catch (e) {
+    setElText("accStatusVal", "⚠️ فشل الاتصال");
+  }
 }
 
 const BRANDS = Object.keys(ECU_TREE);
@@ -1269,7 +1281,7 @@ async function startTuneJob() {
   wrap.classList.remove("hidden");
   outReady.classList.add("hidden");
 
-  if (!API_BASE || !INIT_DATA) {
+  if (!API_BASE || !getInitData()) {
     wrap.classList.add("hidden");
     showToast(state.lang === "ar"
       ? "⚠️ السيرفر غير متصل بعد — شغّل Cloudflare Tunnel على التابلت واضبط رابط الـ API."
@@ -1324,7 +1336,7 @@ async function startStockSearch() {
   const resBox = document.getElementById("stockResultBox");
   resBox.classList.add("hidden");
 
-  if (!API_BASE || !INIT_DATA) {
+  if (!API_BASE || !getInitData()) {
     wrap.classList.add("hidden");
     showToast(state.lang === "ar"
       ? "⚠️ السيرفر غير متصل بعد — شغّل Cloudflare Tunnel على التابلت واضبط رابط الـ API."
@@ -1451,7 +1463,7 @@ document.getElementById("submitKeyBtn").addEventListener("click", () => {
   }
   closeModal();
   document.getElementById("keyInput").value = "";
-  if (!API_BASE || !INIT_DATA) {
+  if (!API_BASE || !getInitData()) {
     showToast(state.lang === "ar" ? "⚠️ السيرفر غير متصل — أرسل الكود مباشرة في شات البوت." : "⚠️ Server not connected — send the key in bot chat.");
     return;
   }
