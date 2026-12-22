@@ -1215,22 +1215,34 @@ function startTuneJob() {
   const opSlug = (state.op || "MOD").toUpperCase().replace(/[^A-Z0-9]+/g, "_");
   const outName = `PROJECT_MAKIEN_${stem}_${state.dtcCodes.length ? state.dtcCodes.join("_") : opSlug}${ext}`;
 
-  if (tg && tg.sendData) {
-    try {
-      const payload = JSON.stringify({
-        action: "tune",
-        brand: state.brand,
-        family: state.family,
-        op: state.op,
-        dtc_codes: state.dtcCodes,
-        file_name: origName,
-        lang: state.lang
-      });
-      if (state.userId) {
+  const canSendData = Boolean(tg && tg.sendData && tg.initData === "");
+  // Telegram only delivers tg.sendData() when the Mini App is launched from a Reply Keyboard button.
+  if (tg && tg.sendData && state.userId) {
+    const payload = JSON.stringify({
+      action: "tune",
+      brand: state.brand,
+      family: state.family,
+      op: state.op,
+      dtc_codes: state.dtcCodes,
+      file_name: origName,
+      lang: state.lang
+    });
+    if (canSendData) {
+      try {
         tg.sendData(payload);
         return;
-      }
-    } catch (e) {}
+      } catch (e) {}
+    } else {
+      // Opened from Menu/Inline button where Telegram blocks sendData(): never freeze at 0%!
+      const cmdSummary = `${state.brand}${state.family ? " -> " + state.family : ""} -> ${state.op}` + (state.dtcCodes.length ? ` [${state.dtcCodes.join(", ")}]` : "");
+      wrap.classList.add("hidden");
+      showToast(state.lang === "ar"
+        ? "افتح التطبيق من زر الكيبورد السفلي في البوت لإرسال الطلب تلقائياً، أو تم نسخ المسار لك!"
+        : "Open from the bot keyboard button to submit automatically — path copied!");
+      try { navigator.clipboard.writeText(cmdSummary); } catch (e) {}
+      addRecent("ECU Tune", cmdSummary, "READY");
+      return;
+    }
   }
 
   let pct = 8;
@@ -1272,10 +1284,19 @@ function startStockSearch() {
   resBox.classList.add("hidden");
 
   if (tg && tg.sendData && state.userId) {
-    try {
-      tg.sendData(JSON.stringify({ action: "stock", query: query, lang: state.lang }));
+    if (tg.initData === "") {
+      try {
+        tg.sendData(JSON.stringify({ action: "stock", query: query, lang: state.lang }));
+        return;
+      } catch (e) {}
+    } else {
+      wrap.classList.add("hidden");
+      showToast(state.lang === "ar"
+        ? "لإرسال البحث تلقائياً افتح التطبيق من زر الكيبورد السفلي في البوت (أو أرسل الرقم مباشرة في الشات)."
+        : "Open from the bot keyboard button for auto-search, or send the ID directly in chat.");
+      try { navigator.clipboard.writeText("/stock"); } catch (e) {}
       return;
-    } catch (e) {}
+    }
   }
   let pct = 1;
   let folders = 0;
@@ -1383,10 +1404,18 @@ document.getElementById("submitKeyBtn").addEventListener("click", () => {
   closeModal();
   document.getElementById("keyInput").value = "";
   if (tg && tg.sendData && state.userId) {
-    try {
-      tg.sendData(JSON.stringify({ action: "activate_key", key: code, lang: state.lang }));
+    if (tg.initData === "") {
+      try {
+        tg.sendData(JSON.stringify({ action: "activate_key", key: code, lang: state.lang }));
+        return;
+      } catch (e) {}
+    } else {
+      showToast(state.lang === "ar"
+        ? "أرسل الكود مباشرة في شات البوت أو افتح التطبيق من زر الكيبورد السفلي."
+        : "Send the key directly in bot chat, or open from the bot keyboard button.");
+      try { navigator.clipboard.writeText(code); } catch (e) {}
       return;
-    } catch (e) {}
+    }
   }
   addRecent("Activation Key", code, "OK");
   showToast(t("keySent"));
